@@ -216,6 +216,14 @@ export function CoachSessionDetail({ sessionId, open: openProp }: { sessionId: n
     }
   }
 
+  // A parent that passes `open` never clicks the toggle, so load from here.
+  useEffect(() => {
+    if (!openProp) return;
+    setDetail(null);
+    setError('');
+    void load();
+  }, [openProp, sessionId]);
+
   async function checkIn(enrolmentId: number) {
     setActionId(enrolmentId);
     setError('');
