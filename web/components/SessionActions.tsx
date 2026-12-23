@@ -219,9 +219,14 @@ export function CoachSessionDetail({ sessionId, open: openProp }: { sessionId: n
   // A parent that passes `open` never clicks the toggle, so load from here.
   useEffect(() => {
     if (!openProp) return;
+    let active = true;
     setDetail(null);
     setError('');
-    void load();
+    fetchJson<NonNullable<typeof detail>>(`/api/sessions/${sessionId}`)
+      .then((rows) => { if (active) setDetail(rows); })
+      .catch((cause: Error) => { if (active) setError(cause.message); });
+    // A slow reply for the previous session must not replace this one's list.
+    return () => { active = false; };
   }, [openProp, sessionId]);
 
   async function checkIn(enrolmentId: number) {
