@@ -7,6 +7,7 @@ import { withTransaction } from './db';
 import { webBaseUrl } from './config';
 import { Role } from './permissions';
 import { parseRequest } from './validation';
+import { slidingWindowLimit } from './rateLimit';
 
 export const SESSION_COOKIE = 'atrium_session';
 
@@ -14,6 +15,10 @@ const SESSION_MAX_AGE_MS = 1000 * 60 * 60 * 12;
 const SETUP_TOKEN_MAX_AGE_MS = 1000 * 60 * 30;
 const AUTH_FAILURE = 'invalid email or password';
 const SETUP_FAILURE = 'invalid, expired, or already used setup token';
+const MIN_PASSWORD_LENGTH = 8;
+const LOGIN_WINDOW_MS = 1000 * 60 * 15;
+const LOGIN_ATTEMPT_LIMIT = 10;
+const loginAttempts = new Map<string, number[]>();
 
 const loginSchema = z.object({
   email: z.string().trim().min(1),
@@ -65,6 +70,16 @@ async function verifyPassword(password: string, passwordHash: string): Promise<{
   } catch {
     return { valid: false, legacy: false };
   }
+}
+
+let unknownAccountHash: Promise<string> | undefined;
+
+// Spend the same password work on unknown accounts, so response time does not
+// reveal which emails are registered.
+async function rejectAfterPasswordWork(password: string, res: Response): Promise<void> {
+  unknownAccountHash ??= hashPassword(crypto.randomBytes(32).toString('base64url'));
+  await verifyPassword(password, await unknownAccountHash);
+  res.status(401).json({ error: AUTH_FAILURE });
 }
 
 export function signSession(personId: number, issuedAt: number = Date.now()): string {
@@ -159,20 +174,23 @@ export async function login(req: Request, res: Response): Promise<void> {
   const email = input.email.trim().toLowerCase();
   const { password } = input;
 
+  // Counted before verification so parallel guesses cannot slip past the limit;
+  // a successful sign-in clears the counter.
+  const attemptKey = `${req.ip || 'unknown'}|${email}`;
+  if (slidingWindowLimit(attemptKey, loginAttempts, LOGIN_WINDOW_MS, LOGIN_ATTEMPT_LIMIT)) {
+    res.status(429).json({ error: 'too many sign-in attempts; try again later' });
+    return;
+  }
+
   try {
     const people = await query(
       'select id, email, full_name, kind, password_hash, active from person where email = $1',
       [email]
     );
 
-    if (people.length === 0) {
-      res.status(401).json({ error: AUTH_FAILURE });
-      return;
-    }
-
     const person = people[0];
-    if (!person.active) {
-      res.status(401).json({ error: AUTH_FAILURE });
+    if (!person || !person.active) {
+      await rejectAfterPasswordWork(password, res);
       return;
     }
 
@@ -194,6 +212,7 @@ export async function login(req: Request, res: Response): Promise<void> {
       }
     }
 
+    loginAttempts.delete(attemptKey);
     res.cookie(SESSION_COOKIE, signSession(person.id), {
       httpOnly: true,
       sameSite: 'lax',
@@ -319,6 +338,10 @@ export async function redeemSetupToken(req: Request, res: Response): Promise<voi
     res.status(400).json({ error: 'token and password are required' });
     return;
   }
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    res.status(400).json({ error: `password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+    return;
+  }
 
   try {
     const valid = await query('select 1 from password_setup_token where token_hash = $1 and consumed_at is null and expires_at > now()', [tokenHash(token)]);
@@ -353,6 +376,12 @@ export async function redeemSetupToken(req: Request, res: Response): Promise<voi
         error.name = 'SetupTokenError';
         throw error;
       }
+
+      // Any other outstanding link for this account stops working too.
+      await client.query(
+        'update password_setup_token set consumed_at = now() where person_id = $1 and consumed_at is null',
+        [consumed.rows[0].person_id]
+      );
     });
 
     res.json({ password_set: true });
