@@ -196,7 +196,12 @@ export async function login(req: Request, res: Response): Promise<void> {
 
     const verification = await verifyPassword(password, person.password_hash);
     if (!verification.valid) {
-      res.status(401).json({ error: AUTH_FAILURE });
+      if (String(person.password_hash).startsWith('$argon2')) {
+        res.status(401).json({ error: AUTH_FAILURE });
+      } else {
+        // Legacy or missing hashes fail instantly, which would give the account away.
+        await rejectAfterPasswordWork(password, res);
+      }
       return;
     }
 
