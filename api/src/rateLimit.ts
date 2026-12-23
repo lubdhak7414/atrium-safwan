@@ -8,7 +8,9 @@ export function slidingWindowLimit(key: string, attempts: Map<string, number[]>,
     }
   }
   const recent = (attempts.get(key) || []).filter((time) => now - time < windowMs);
-  recent.push(now);
   attempts.set(key, recent);
-  return recent.length > limit;
+  // Refused attempts are not recorded, so retrying cannot extend the block.
+  if (recent.length >= limit) return true;
+  recent.push(now);
+  return false;
 }
