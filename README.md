@@ -303,7 +303,7 @@ Where the brief was ambiguous, this is what was decided, and what breaks if it's
 | Coach cancels → every affected enrollee refunded 100 % | Participant balances and notifications change. |
 | Cancellation after session start is refused (409, no refund) | The notice calculation and published policy change. |
 | Seed sessions 136/459 are treated as coach cancellations at `2026-08-22T22:28:00Z` / `2026-09-12T13:28:00Z` (both > 96 h notice) | Corrected historical balances and audit fields change. |
-| Anonymous booking with an existing email reveals nothing and books nothing (no token issued on email alone) | Otherwise any email owner's account could be hijacked via the setup flow. |
+| Anonymous booking with an existing email reveals nothing and books nothing (no token issued on email alone; the one exception is signing up again after every setup link for a never-activated participant expired, which mails a new link to that address only) | Otherwise any email owner's account could be hijacked via the setup flow. |
 | Admins receive 0 credits by policy | Admin booking eligibility changes. |
 | The known duplicate seed check-in is a preserved legacy exception | The partial unique index policy changes. |
 | Coach digest = next local day; admin digest = completed preceding local day | Digest contents change (admin can't have attendances for a day that hasn't happened). |

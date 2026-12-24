@@ -2,9 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import { fetchJson } from '../lib/api';
+import { useCurrentUser } from './CurrentUserProvider';
 import type { Person, Room, Session } from '../lib/types';
 
 export function BookingActions({ session, sessions, onChanged }: { session: Session; sessions: Session[]; onChanged: () => void }) {
+  const { refresh } = useCurrentUser();
   const [destination, setDestination] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -15,6 +17,7 @@ export function BookingActions({ session, sessions, onChanged }: { session: Sess
     setError('');
     try {
       await fetchJson(path, { method: 'POST', body: JSON.stringify({}) });
+      refresh();
       onChanged();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Booking action failed');
@@ -29,6 +32,7 @@ export function BookingActions({ session, sessions, onChanged }: { session: Sess
     setError('');
     try {
       await fetchJson(`/api/enrolments/${session.my_enrolment.id}/change`, { method: 'POST', body: JSON.stringify({ destination_session_id: Number(destination) }) });
+      refresh();
       onChanged();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not change this booking');
@@ -49,6 +53,7 @@ export function BookingActions({ session, sessions, onChanged }: { session: Sess
 }
 
 export function CoachSessionActions({ session, onChanged }: { session: Session; onChanged: () => void }) {
+  const { refresh } = useCurrentUser();
   const [showReschedule, setShowReschedule] = useState(false);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [roomId, setRoomId] = useState(String(session.room_id));
@@ -68,6 +73,7 @@ export function CoachSessionActions({ session, onChanged }: { session: Session; 
     setError('');
     try {
       await fetchJson(path, { method: 'POST', body: JSON.stringify(body) });
+      refresh();
       onChanged();
       setShowReschedule(false);
     } catch (cause) {
@@ -89,6 +95,7 @@ export function CoachSessionActions({ session, onChanged }: { session: Session; 
 }
 
 export function AdminSessionActions({ session, onChanged }: { session: Session; onChanged: () => void }) {
+  const { refresh } = useCurrentUser();
   const [showReschedule, setShowReschedule] = useState(false);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [roomId, setRoomId] = useState(String(session.room_id));
@@ -116,6 +123,7 @@ export function AdminSessionActions({ session, onChanged }: { session: Session; 
     setError('');
     try {
       await fetchJson(path, { method: 'POST', body: JSON.stringify(body) });
+      refresh();
       onChanged();
       setShowReschedule(false);
       setShowReassign(false);
@@ -215,6 +223,19 @@ export function CoachSessionDetail({ sessionId, open: openProp }: { sessionId: n
       setError(cause instanceof Error ? cause.message : 'Could not load attendees');
     }
   }
+
+  // A parent that passes `open` never clicks the toggle, so load from here.
+  useEffect(() => {
+    if (!openProp) return;
+    let active = true;
+    setDetail(null);
+    setError('');
+    fetchJson<NonNullable<typeof detail>>(`/api/sessions/${sessionId}`)
+      .then((rows) => { if (active) setDetail(rows); })
+      .catch((cause: Error) => { if (active) setError(cause.message); });
+    // A slow reply for the previous session must not replace this one's list.
+    return () => { active = false; };
+  }, [openProp, sessionId]);
 
   async function checkIn(enrolmentId: number) {
     setActionId(enrolmentId);

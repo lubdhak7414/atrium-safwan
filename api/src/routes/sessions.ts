@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireRole, requireSession, optionalSession } from '../auth';
-import { emptyBodySchema, parseRequest, positiveIdSchema } from '../validation';
+import { bodyIdSchema, emptyBodySchema, parseRequest, positiveIdSchema } from '../validation';
 import { query } from '../db';
 import { getSessionForCaller, listSessionsForCaller } from '../permissions';
 import { DISCIPLINES } from '../credits';
@@ -32,8 +32,8 @@ const promotionSchema = z.object({
 }).strict();
 
 const createSessionSchema = z.object({
-  room_id: z.number().int().positive(),
-  coach_id: z.number().int().positive().optional(),
+  room_id: bodyIdSchema,
+  coach_id: bodyIdSchema.optional(),
   discipline: z.enum(DISCIPLINES),
   session_type: z.enum(['short', 'standard', 'intensive']),
   local_date: localDateSchema,
@@ -42,23 +42,23 @@ const createSessionSchema = z.object({
 }).strict();
 
 const rescheduleSchema = z.object({
-  room_id: z.number().int().positive(),
+  room_id: bodyIdSchema,
   local_date: localDateSchema,
   local_start_time: localTimeSchema,
   local_end_time: localTimeSchema
 }).strict();
 
 const checkInSchema = z.object({
-  enrolment_id: z.number().int().positive()
+  enrolment_id: bodyIdSchema
 }).strict();
 
 const reassignSchema = z.object({
-  coach_id: z.number().int().positive()
+  coach_id: bodyIdSchema
 }).strict();
 
 async function queryPromotion(sessionId: number, promoted: boolean): Promise<Record<string, unknown> | null> {
   const rows = await query<{ id: number; is_promoted: boolean }>(
-    'update session set is_promoted = $1 where id = $2 returning id, is_promoted',
+    "update session set is_promoted = $1 where id = $2 and (status <> 'cancelled' or not $1) returning id, is_promoted",
     [promoted, sessionId]
   );
   return rows[0] ?? null;
@@ -98,6 +98,10 @@ router.post('/:id/promotion', requireSession, requireRole('admin'), async (req, 
   try {
     const updated = await queryPromotion(id, body.promoted);
     if (!updated) {
+      if (body.promoted && (await query('select 1 from session where id = $1', [id])).length > 0) {
+        res.status(409).json({ error: 'a cancelled session cannot be promoted' });
+        return;
+      }
       res.status(404).json({ error: 'no such session' });
       return;
     }

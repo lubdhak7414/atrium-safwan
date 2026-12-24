@@ -186,6 +186,15 @@ export async function getSessionForCaller(sessionId: number, caller: Caller): Pr
     capacity: session.room_capacity
   };
 
+  const counted = await query<{ count: number }>(
+    "select count(*)::int as count from enrolment where session_id = $1 and status = 'active' and person_id <> $2",
+    [sessionId, session.coach_id]
+  );
+  const places = {
+    places_remaining: session.room_capacity - counted[0].count,
+    ...(caller.kind === 'coach' ? { is_own_session: true } : {})
+  };
+
   if (caller.kind === 'participant') {
     const enrolments = await query(
       `select id, status, credits_charged, credits_refunded, enrolled_at, cancelled_at
@@ -204,6 +213,7 @@ export async function getSessionForCaller(sessionId: number, caller: Caller): Pr
       starts_at: session.starts_at,
       ends_at: session.ends_at,
       room: rooms,
+      ...places,
       room_fee_credits: session.room_fee_credits,
       seat_fee_credits: session.seat_fee_credits,
       enrolment: enrolments[0] ?? null
@@ -234,6 +244,7 @@ export async function getSessionForCaller(sessionId: number, caller: Caller): Pr
 
   const result: Record<string, unknown> = {
     ...session,
+    ...places,
     room: rooms,
     coach: {
       id: session.coach_id_ref,

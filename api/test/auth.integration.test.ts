@@ -252,4 +252,48 @@ describe('authentication integration', () => {
     const response = await post('/api/signup', { email: 'not-an-email', full_name: 'Probe' });
     assert.equal(response.status, 400);
   });
+
+  test('repeated failed sign-ins for one account are throttled', async () => {
+    const account = await fixture();
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      assert.equal((await post('/api/login', { email: account.email, password: 'wrong-password' })).status, 401);
+    }
+    const blocked = await post('/api/login', { email: account.email, password: account.password });
+    assert.equal(blocked.status, 429);
+  });
+
+  test('a successful sign-in clears the failed-attempt count', async () => {
+    const account = await fixture();
+    for (let round = 0; round < 2; round += 1) {
+      for (let attempt = 0; attempt < 9; attempt += 1) {
+        assert.equal((await post('/api/login', { email: account.email, password: 'wrong-password' })).status, 401);
+      }
+      assert.equal((await post('/api/login', { email: account.email, password: account.password })).status, 200);
+    }
+  });
+
+  test('setting a password rejects short values and retires other outstanding links', async () => {
+    const account = await fixture();
+    const tokens = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const token of tokens) {
+      await query(
+        `insert into password_setup_token (token_hash, person_id, expires_at)
+         values ($1, $2, now() + interval '30 minutes')`,
+        [crypto.createHash('sha256').update(token).digest('hex'), account.id]
+      );
+    }
+    assert.equal((await post('/api/dev/setup-password', { token: tokens[0], password: 'short' })).status, 400);
+    assert.equal((await post('/api/dev/setup-password', { token: tokens[0], password: 'long-enough-value' })).status, 200);
+    assert.equal((await post('/api/dev/setup-password', { token: tokens[1], password: 'another-long-value' })).status, 409);
+  });
+
+  test('a malformed body gets a JSON error without internals', async () => {
+    const response = await fetch(`${baseUrl}/api/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"email":'
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'invalid request body' });
+  });
 });

@@ -98,7 +98,7 @@ function SetupPasswordForm() {
       <form onSubmit={onSubmit}>
         <label>
           <span>New password</span>
-          <input required type="password" name="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+          <input required minLength={8} type="password" name="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} />
         </label>
         <label>
           <span>Confirm password</span>

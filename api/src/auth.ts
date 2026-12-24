@@ -7,6 +7,7 @@ import { withTransaction } from './db';
 import { webBaseUrl } from './config';
 import { Role } from './permissions';
 import { parseRequest } from './validation';
+import { slidingWindowLimit } from './rateLimit';
 
 export const SESSION_COOKIE = 'atrium_session';
 
@@ -14,6 +15,14 @@ const SESSION_MAX_AGE_MS = 1000 * 60 * 60 * 12;
 const SETUP_TOKEN_MAX_AGE_MS = 1000 * 60 * 30;
 const AUTH_FAILURE = 'invalid email or password';
 const SETUP_FAILURE = 'invalid, expired, or already used setup token';
+const MIN_PASSWORD_LENGTH = 8;
+const LOGIN_WINDOW_MS = 1000 * 60 * 15;
+const LOGIN_ATTEMPT_LIMIT = 10;
+const loginAttempts = new Map<string, number[]>();
+// Catches one address guessing across many accounts. Higher than the per-account
+// limit because a whole centre can share an address.
+const ADDRESS_ATTEMPT_LIMIT = 100;
+const addressAttempts = new Map<string, number[]>();
 
 const loginSchema = z.object({
   email: z.string().trim().min(1),
@@ -67,6 +76,16 @@ async function verifyPassword(password: string, passwordHash: string): Promise<{
   }
 }
 
+let unknownAccountHash: Promise<string> | undefined;
+
+// Spend the same password work on unknown accounts, so response time does not
+// reveal which emails are registered.
+async function rejectAfterPasswordWork(password: string, res: Response): Promise<void> {
+  unknownAccountHash ??= hashPassword(crypto.randomBytes(32).toString('base64url'));
+  await verifyPassword(password, await unknownAccountHash);
+  res.status(401).json({ error: AUTH_FAILURE });
+}
+
 export function signSession(personId: number, issuedAt: number = Date.now()): string {
   const payload = `${personId}.${issuedAt}`;
   const mac = crypto.createHmac('sha256', sessionSecret()).update(payload).digest('hex');
@@ -93,6 +112,18 @@ export function readSession(cookie: string | undefined): { personId: number; iss
   return { personId, issuedAt };
 }
 
+// The signed-in person, unless deactivated or the password changed since sign-in.
+async function sessionPerson(session: { personId: number; issuedAt: number }): Promise<any> {
+  const [person] = await query(
+    'select id, email, full_name, kind, credits, active, password_changed_at from person where id = $1',
+    [session.personId]
+  );
+  if (!person || !person.active) return null;
+  const { password_changed_at: changedAt, ...visible } = person;
+  if (changedAt && session.issuedAt < new Date(changedAt).getTime()) return null;
+  return visible;
+}
+
 export async function requireSession(req: Request, res: Response, next: NextFunction): Promise<void> {
   const session = readSession(req.cookies ? req.cookies[SESSION_COOKIE] : undefined);
   if (!session) {
@@ -101,12 +132,8 @@ export async function requireSession(req: Request, res: Response, next: NextFunc
   }
 
   try {
-    const people = await query(
-      'select id, email, full_name, kind, credits, active from person where id = $1',
-      [session.personId]
-    );
-    const person = people[0];
-    if (!person || !person.active) {
+    const person = await sessionPerson(session);
+    if (!person) {
       res.status(401).json({ error: 'not signed in' });
       return;
     }
@@ -138,13 +165,10 @@ export async function optionalSession(req: Request, res: Response, next: NextFun
   }
 
   try {
-    const people = await query(
-      'select id, email, full_name, kind, credits, active from person where id = $1',
-      [session.personId]
-    );
-    if (people[0]?.active) {
-      res.locals.personId = people[0].id;
-      res.locals.person = people[0];
+    const person = await sessionPerson(session);
+    if (person) {
+      res.locals.personId = person.id;
+      res.locals.person = person;
     }
     next();
   } catch (err) {
@@ -159,26 +183,38 @@ export async function login(req: Request, res: Response): Promise<void> {
   const email = input.email.trim().toLowerCase();
   const { password } = input;
 
+  // Counted before verification so parallel guesses cannot slip past the limit;
+  // a successful sign-in clears the counter.
+  const address = req.ip || 'unknown';
+  const attemptKey = `${address}|${email}`;
+  if (slidingWindowLimit(attemptKey, loginAttempts, LOGIN_WINDOW_MS, LOGIN_ATTEMPT_LIMIT)
+    || slidingWindowLimit(address, addressAttempts, LOGIN_WINDOW_MS, ADDRESS_ATTEMPT_LIMIT)) {
+    res.status(429).json({ error: 'too many sign-in attempts; try again later' });
+    return;
+  }
+
   try {
+    // Dated before the password is read, so a reset racing this sign-in wins.
+    const startedAt = Date.now();
     const people = await query(
       'select id, email, full_name, kind, password_hash, active from person where email = $1',
       [email]
     );
 
-    if (people.length === 0) {
-      res.status(401).json({ error: AUTH_FAILURE });
-      return;
-    }
-
     const person = people[0];
-    if (!person.active) {
-      res.status(401).json({ error: AUTH_FAILURE });
+    if (!person || !person.active) {
+      await rejectAfterPasswordWork(password, res);
       return;
     }
 
     const verification = await verifyPassword(password, person.password_hash);
     if (!verification.valid) {
-      res.status(401).json({ error: AUTH_FAILURE });
+      if (String(person.password_hash).startsWith('$argon2')) {
+        res.status(401).json({ error: AUTH_FAILURE });
+      } else {
+        // Legacy or missing hashes fail instantly, which would give the account away.
+        await rejectAfterPasswordWork(password, res);
+      }
       return;
     }
 
@@ -194,7 +230,10 @@ export async function login(req: Request, res: Response): Promise<void> {
       }
     }
 
-    res.cookie(SESSION_COOKIE, signSession(person.id), {
+    loginAttempts.delete(attemptKey);
+    // Successful sign-ins do not count against the shared address.
+    addressAttempts.get(address)?.pop();
+    res.cookie(SESSION_COOKIE, signSession(person.id, startedAt), {
       httpOnly: true,
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
@@ -209,6 +248,10 @@ export async function login(req: Request, res: Response): Promise<void> {
       kind: person.kind
     });
   } catch (err) {
+    if ((err as { code?: string }).code === '22021') {
+      res.status(400).json({ error: 'invalid email or password' });
+      return;
+    }
     console.error(err);
     res.status(500).json({ error: 'could not sign in' });
   }
@@ -260,7 +303,7 @@ export async function issueSetupToken(req: Request, res: Response): Promise<void
   try {
     const people = await query(
       'select id from person where email = $1 and active = true',
-      [email]
+      [email.toLowerCase()]
     );
     if (people.length === 0) {
       res.status(404).json({ error: 'no active seed account found' });
@@ -319,6 +362,10 @@ export async function redeemSetupToken(req: Request, res: Response): Promise<voi
     res.status(400).json({ error: 'token and password are required' });
     return;
   }
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    res.status(400).json({ error: `password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+    return;
+  }
 
   try {
     const valid = await query('select 1 from password_setup_token where token_hash = $1 and consumed_at is null and expires_at > now()', [tokenHash(token)]);
@@ -345,14 +392,20 @@ export async function redeemSetupToken(req: Request, res: Response): Promise<voi
       }
 
       const updated = await client.query(
-        'update person set password_hash = $1 where id = $2 and active = true returning id',
-        [passwordHash, consumed.rows[0].person_id]
+        'update person set password_hash = $1, password_changed_at = $3 where id = $2 and active = true returning id',
+        [passwordHash, consumed.rows[0].person_id, new Date()]
       );
       if (updated.rowCount !== 1) {
         const error = new Error(SETUP_FAILURE);
         error.name = 'SetupTokenError';
         throw error;
       }
+
+      // Any other outstanding link for this account stops working too.
+      await client.query(
+        'update password_setup_token set consumed_at = now() where person_id = $1 and consumed_at is null',
+        [consumed.rows[0].person_id]
+      );
     });
 
     res.json({ password_set: true });

@@ -74,6 +74,17 @@ export function createApp(): express.Express {
   app.use('/api/enrolments', enrolmentRoutes);
   app.use('/api/assistant', assistantRoutes);
 
+  // Without this, Express answers a malformed body with an HTML stack trace.
+  app.use((err: { status?: number }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(err);
+    if (err.status && err.status >= 400 && err.status < 500) {
+      res.status(err.status).json({ error: 'invalid request body' });
+      return;
+    }
+    console.error(err);
+    res.status(500).json({ error: 'something went wrong' });
+  });
+
   return app;
 }
 

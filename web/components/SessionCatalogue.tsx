@@ -23,7 +23,7 @@ export function SessionCatalogue({
   showHeader?: boolean;
   onOpen?: (sessionId: number) => void;
 }) {
-  const { user } = useCurrentUser();
+  const { user, refresh } = useCurrentUser();
   const effectiveBookingRole = bookingRole ?? (user?.kind === 'participant' || user?.kind === 'coach' ? user.kind : undefined);
   const [sessions, setSessions] = useState(initialSessions);
   const [state, setState] = useState<'ready' | 'loading' | 'error'>(sourcePath ? 'loading' : 'ready');
@@ -63,6 +63,7 @@ export function SessionCatalogue({
     setError('');
     try {
       await fetchJson(`/api/sessions/${session.id}/enrol`, { method: 'POST', body: JSON.stringify({}) });
+      refresh();
       await load();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not book this session');
@@ -77,6 +78,7 @@ export function SessionCatalogue({
     setError('');
     try {
       await fetchJson(`/api/enrolments/${session.my_enrolment.id}/cancel`, { method: 'POST', body: JSON.stringify({}) });
+      refresh();
       await load();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not cancel this booking');
@@ -103,7 +105,7 @@ export function SessionCatalogue({
       {state === 'ready' && filtered.length > 0 && (
         <div className="table-scroll">
            <table>
-             <thead><tr><th>ID / DISCIPLINE</th><th>TYPE</th><th>WHEN</th><th>ROOM</th><th>SEAT FEE</th><th>PLACES</th>{effectiveBookingRole && <th>ACTION</th>}</tr></thead>
+             <thead><tr><th>ID / DISCIPLINE</th><th>TYPE</th><th>WHEN</th><th>ROOM</th><th>SEAT FEE</th><th>PLACES</th>{bookingRole && <th>ACTION</th>}</tr></thead>
             <tbody>{filtered.map((session) => {
               const booked = Boolean(session.my_enrolment);
               const full = (session.places_remaining ?? 0) <= 0;

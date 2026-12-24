@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createApp } from '../src/index';
+import { slidingWindowLimit } from '../src/rateLimit';
 import { hashPassword, isLegacyPasswordHash, readSession, signSession } from '../src/auth';
 
 test('a session cookie round trips and a tampered one is rejected', () => {
@@ -46,4 +47,15 @@ test('app construction refuses a missing or default session secret', () => {
   assert.throws(() => createApp(), /SESSION_SECRET/);
   if (original === undefined) delete process.env.SESSION_SECRET;
   else process.env.SESSION_SECRET = original;
+});
+
+test('retrying while rate limited does not extend the block', (context) => {
+  context.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const attempts = new Map<string, number[]>();
+  const limited = () => slidingWindowLimit('key', attempts, 1000, 2);
+  assert.deepEqual([limited(), limited(), limited()], [false, false, true]);
+  context.mock.timers.tick(900);
+  assert.equal(limited(), true);
+  context.mock.timers.tick(100);
+  assert.equal(limited(), false);
 });
