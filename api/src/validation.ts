@@ -1,7 +1,10 @@
 import { Response } from 'express';
 import { z } from 'zod';
 
-export const positiveIdSchema = z.coerce.number().int().positive();
+// The largest value the database id columns hold.
+export const MAX_ID = 2147483647;
+export const positiveIdSchema = z.coerce.number().int().positive().max(MAX_ID);
+export const bodyIdSchema = z.number().int().positive().max(MAX_ID);
 export const emptyBodySchema = z.object({}).strict().optional();
 export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[A-Za-z0-9]+$/;
 

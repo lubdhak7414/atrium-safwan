@@ -78,6 +78,8 @@ export function responseError(error: unknown): { status: number; message: string
   if (code === '23505') return { status: 409, message: 'that booking already exists' };
   if (code === '23514') return { status: 409, message: 'the requested change violates a booking rule' };
   if (code === '23503') return { status: 400, message: 'the requested record does not exist' };
+  // Out-of-range numbers and dates, and bytes such as NUL that text cannot hold.
+  if (code === '22003' || code === '22008' || code === '22021') return { status: 400, message: 'the request contains a value that cannot be used' };
   return null;
 }
 

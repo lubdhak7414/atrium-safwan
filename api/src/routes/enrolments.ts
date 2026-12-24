@@ -1,12 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireSession } from '../auth';
-import { emptyBodySchema, parseRequest, positiveIdSchema } from '../validation';
+import { bodyIdSchema, emptyBodySchema, parseRequest, positiveIdSchema } from '../validation';
 import { cancelBooking, changeBooking, sendError } from '../booking';
 
 const router = Router();
 const changeBookingSchema = z.object({
-  destination_session_id: z.number().int().positive()
+  destination_session_id: bodyIdSchema
 }).strict();
 
 function parseId(value: unknown, res: { status: (code: number) => { json: (body: unknown) => void } }): number | null {

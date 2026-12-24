@@ -241,6 +241,10 @@ export async function login(req: Request, res: Response): Promise<void> {
       kind: person.kind
     });
   } catch (err) {
+    if ((err as { code?: string }).code === '22021') {
+      res.status(400).json({ error: 'invalid email or password' });
+      return;
+    }
     console.error(err);
     res.status(500).json({ error: 'could not sign in' });
   }

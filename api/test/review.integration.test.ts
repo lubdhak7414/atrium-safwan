@@ -275,4 +275,22 @@ describe('reviewed defects', () => {
     assert.equal(statuses[0], 401);
     assert.equal(statuses[100], 429);
   });
+
+  test('A9: oversized ids and odd input are client errors', async () => {
+    const admin = await login(baseUrl, data.admin);
+    const participant = await login(baseUrl, data.participant);
+    const huge = 99999999999;
+    for (const response of [
+      await request(baseUrl, `/api/sessions/${huge}`, {}, admin),
+      await post(`/api/sessions/${huge}/enrol`, {}, participant),
+      await request(baseUrl, `/api/people/${huge}`, { method: 'DELETE' }, admin),
+      await post(`/api/enrolments/${data.booking}/change`, { destination_session_id: huge }, participant),
+      await post('/api/assistant', { message: 'book', tool: 'book_session', input: { session_id: huge } }, participant),
+      await post('/api/login', { email: 'a\u0000@b.com', password: 'x' }),
+      await post('/api/signup', { email: 'a\u0000@b.com', full_name: 'x' }),
+      await request(baseUrl, '/api/sessions?from=0000-01-01T00:00:00Z')
+    ]) {
+      assert.ok(response.status >= 400 && response.status < 500, `${response.url} ${response.status}`);
+    }
+  });
 });

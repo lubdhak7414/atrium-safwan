@@ -3,6 +3,7 @@ import { Caller, getSessionForCaller, listPeopleForCaller, listSessionsForCaller
 import { query } from './db';
 import { DomainError, cancelBooking, cancelSession, changeBooking, checkIn, enrolAnonymous, enrolSession, reassignSession, rescheduleSession } from './booking';
 import { DISCIPLINES } from './credits';
+import { MAX_ID } from './validation';
 import { slidingWindowLimit } from './rateLimit';
 
 export const assistantRequestSchema = z.object({
@@ -65,7 +66,7 @@ function numberInput(input: Record<string, unknown>, key: string): number {
   const value = input[key];
   if (typeof value !== 'string' && typeof value !== 'number') throw new DomainError(400, `${key} must be a positive integer`);
   const number = typeof value === 'number' ? value : Number(value);
-  if (!Number.isInteger(number) || number <= 0) throw new DomainError(400, `${key} must be a positive integer`);
+  if (!Number.isInteger(number) || number <= 0 || number > MAX_ID) throw new DomainError(400, `${key} must be a positive integer`);
   return number;
 }
 
