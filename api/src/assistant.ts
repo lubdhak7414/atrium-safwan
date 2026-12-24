@@ -29,11 +29,14 @@ const CHANGE_VERBS: Partial<Record<ToolName, string>> = {
 const OPENING = "^(?:(?:please|kindly|ok|okay|yes|hi|hello|hey|now|then|also|just)\\b[,!.]?\\s*|(?:i'?d like|i would like|i want|i need) (?:you )?to\\s+|go ahead and\\s+)*";
 const NOT_AN_INSTRUCTION = /n't\b|\b(?:not|never|no|nothing|none|nobody|dont|cant|wont|without|stop|avoid|instead|if|unless|whether|what|how|why|who|should|would|could|might|cannot)\b/;
 
+const CONDITION_IN_NAME = /n't\b|\b(?:not|never|dont|if|unless)\b/;
+
 function instructionText(message: string): string {
   return message.trim().toLowerCase()
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/g, '')
-    .replace(/\bname\s*[:=]\s*(?:[\p{L}'-]+[ \t]*){1,3}/gu, '')
+    // A supplied name is not part of the command, unless it hides a condition.
+    .replace(/\bname\s*[:=]\s*(?:[\p{L}\p{M}'.-]+[ \t]*){1,5}/gu, (field) => (CONDITION_IN_NAME.test(field) ? field : ''))
     .trim();
 }
 
@@ -50,7 +53,7 @@ function isDirectInstruction(message: string, name: ToolName): boolean {
 const DETERMINER = '(?:(?:my|the|this) )?';
 const SESSION_REF = `${DETERMINER}(?:session|class) #?\\d+`;
 const BOOKING_REF = `${DETERMINER}(?:booking|enrolment) #?\\d+`;
-const CLOSING = '(?:[\\s,]+(?:please|thanks|thank you|now|today|for me|for|with email|email))*[\\s,.!:]*$';
+const CLOSING = '(?:[\\s,.;:]+(?:please|thanks|thank you|now|today|for me|for|with|and|my|email))*[\\s,.;!:]*$';
 const PLAIN_COMMANDS: Partial<Record<ToolName, string>> = {
   book_session: `(?:book|reserve|enrol|enroll|sign me up)(?: me)?(?: (?:in|into|on|for))?(?: a (?:place|spot|seat) (?:in|on|for))? ${SESSION_REF}`,
   cancel_booking: `(?:cancel|remove|delete) ${BOOKING_REF}`,

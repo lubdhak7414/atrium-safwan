@@ -196,12 +196,13 @@ export class Scheduler {
         [jobName, reportDate, now]
       );
 
-      // Requeued days behind the watermark.
+      // Requeued days behind the watermark, including their retries after a failure.
       const requeued = await client.query<{ local_day: string }>(
         `select local_day::text from job_run
-          where job_name = $1 and status = 'pending' and local_day <= $2::date and available_at <= $3
+          where job_name = $1 and local_day <= $2::date and available_at <= $3
+            and (status = 'pending' or (status = 'failed' and attempts < $4 and local_day >= $5::date))
           order by local_day`,
-        [jobName, current.last_processed_report_date, now]
+        [jobName, current.last_processed_report_date, now, MAX_JOB_ATTEMPTS, addLocalDays(dueDate, -MAX_CATCH_UP_DAYS)]
       );
       for (const row of requeued.rows) await this.attemptRun(client, jobName, row.local_day, now);
 

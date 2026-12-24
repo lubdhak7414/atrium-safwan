@@ -203,6 +203,49 @@ describe('reviewed defects', () => {
     assert.equal((await query("select 1 from job_run where local_day = '2030-01-02' and status = 'completed'")).length, 1);
   });
 
+  test('A2: a requeued day that fails again is retried', async () => {
+    let failures = 6;
+    const scheduler = new Scheduler(async (_client, _job, date) => {
+      if (date === '2030-01-02' && failures > 0) {
+        failures -= 1;
+        throw new Error('injected');
+      }
+    });
+    await scheduler.reconcileJob('coach_digest', '2030-01-01', new Date('2030-01-01T05:00:00Z'));
+    for (let day = 1; day <= 6; day += 1) {
+      await scheduler.reconcileJob('coach_digest', `2030-01-0${day}`, new Date(`2030-01-0${day}T06:00:00Z`));
+    }
+    assert.equal(await requeueSchedulerRun('coach_digest', '2030-01-02'), true);
+    await scheduler.reconcileJob('coach_digest', '2030-01-06', new Date('2031-01-01T00:00:00Z'));
+    await scheduler.reconcileJob('coach_digest', '2030-01-06', new Date('2031-01-02T00:00:00Z'));
+    assert.equal((await query("select 1 from job_run where local_day = '2030-01-02' and status = 'completed'")).length, 1);
+  });
+
+  test('A1: a booking command may carry a name and email, but not a condition', async () => {
+    const before = await snapshot();
+    for (const message of [
+      `book session ${data.theirs} name: Jane if it is free`,
+      `book session ${data.theirs} name: Jane don't`
+    ]) {
+      await withModel(
+        { message: { tool_calls: [{ function: { name: 'book_session', arguments: { session_id: data.theirs, email: 'a@b.example', full_name: 'Jane' } } }] } },
+        async () => {
+          assert.equal((await (await ask(message)).json()).tool, undefined, message);
+        }
+      );
+      assert.equal((await (await ask(message)).json()).tool, undefined, message);
+    }
+    assert.deepEqual(await snapshot(), before);
+
+    for (const message of [
+      `book session ${data.theirs}, email: one@booking.example, name: Maria de la Cruz`,
+      `book session ${data.theirs} with my email two@booking.example and my name: Dr. J. Smith`,
+      `book session ${data.theirs}, name: \u09b8\u09c1\u09ae\u09a8, email: three@booking.example`
+    ]) {
+      assert.equal((await (await ask(message)).json()).tool, 'book_session', message);
+    }
+  });
+
   test('A2: the running scheduler wakes between midnights', async (t) => {
     t.mock.timers.enable({ apis: ['setInterval'] });
     let wakes = 0;
