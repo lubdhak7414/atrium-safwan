@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { ApiError, fetchJson } from '../lib/api';
 import type { CurrentUser } from '../lib/types';
@@ -8,6 +8,7 @@ import type { CurrentUser } from '../lib/types';
 type CurrentUserState = {
   user: CurrentUser | null;
   status: 'loading' | 'ready' | 'error';
+  refresh: () => void;
 };
 
 const CurrentUserContext = createContext<CurrentUserState | undefined>(undefined);
@@ -43,7 +44,12 @@ export function CurrentUserProvider({ children }: { children: React.ReactNode })
     return () => { active = false; };
   }, [pathname]);
 
-  return <CurrentUserContext.Provider value={{ user, status }}>{children}</CurrentUserContext.Provider>;
+  // Re-reads the account after an action that moves credits, without a loading flash.
+  const refresh = useCallback(() => {
+    fetchJson<CurrentUser>('/api/me').then(setUser).catch(() => undefined);
+  }, []);
+
+  return <CurrentUserContext.Provider value={{ user, status, refresh }}>{children}</CurrentUserContext.Provider>;
 }
 
 export function useCurrentUser(): CurrentUserState {
