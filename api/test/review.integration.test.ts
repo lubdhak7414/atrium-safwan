@@ -317,4 +317,18 @@ describe('reviewed defects', () => {
       process.env.NODE_ENV = previous;
     }
   });
+
+  test('a password change signs out earlier logins', async () => {
+    const old = await login(baseUrl, data.participant);
+    const { token } = await createSetupTokenForPerson(data.participant.id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const password = crypto.randomBytes(18).toString('base64url');
+    assert.equal((await post('/api/dev/setup-password', { token, password })).status, 200);
+    assert.equal((await request(baseUrl, '/api/me', {}, old)).status, 401);
+    const fresh = await login(baseUrl, { email: data.participant.email, password });
+    const me = await request(baseUrl, '/api/me', {}, fresh);
+    assert.equal(me.status, 200);
+    assert.equal('password_changed_at' in (await me.json()), false);
+    assert.equal((await request(baseUrl, '/api/me', {}, `atrium_session=${signSession(data.participant.id, Date.now() - 60_000)}`)).status, 401);
+  });
 });

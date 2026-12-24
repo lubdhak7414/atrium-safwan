@@ -112,6 +112,18 @@ export function readSession(cookie: string | undefined): { personId: number; iss
   return { personId, issuedAt };
 }
 
+// The signed-in person, unless deactivated or the password changed since sign-in.
+async function sessionPerson(session: { personId: number; issuedAt: number }): Promise<any> {
+  const [person] = await query(
+    'select id, email, full_name, kind, credits, active, password_changed_at from person where id = $1',
+    [session.personId]
+  );
+  if (!person || !person.active) return null;
+  const { password_changed_at: changedAt, ...visible } = person;
+  if (changedAt && session.issuedAt < new Date(changedAt).getTime()) return null;
+  return visible;
+}
+
 export async function requireSession(req: Request, res: Response, next: NextFunction): Promise<void> {
   const session = readSession(req.cookies ? req.cookies[SESSION_COOKIE] : undefined);
   if (!session) {
@@ -120,12 +132,8 @@ export async function requireSession(req: Request, res: Response, next: NextFunc
   }
 
   try {
-    const people = await query(
-      'select id, email, full_name, kind, credits, active from person where id = $1',
-      [session.personId]
-    );
-    const person = people[0];
-    if (!person || !person.active) {
+    const person = await sessionPerson(session);
+    if (!person) {
       res.status(401).json({ error: 'not signed in' });
       return;
     }
@@ -157,13 +165,10 @@ export async function optionalSession(req: Request, res: Response, next: NextFun
   }
 
   try {
-    const people = await query(
-      'select id, email, full_name, kind, credits, active from person where id = $1',
-      [session.personId]
-    );
-    if (people[0]?.active) {
-      res.locals.personId = people[0].id;
-      res.locals.person = people[0];
+    const person = await sessionPerson(session);
+    if (person) {
+      res.locals.personId = person.id;
+      res.locals.person = person;
     }
     next();
   } catch (err) {
@@ -189,6 +194,8 @@ export async function login(req: Request, res: Response): Promise<void> {
   }
 
   try {
+    // Dated before the password is read, so a reset racing this sign-in wins.
+    const startedAt = Date.now();
     const people = await query(
       'select id, email, full_name, kind, password_hash, active from person where email = $1',
       [email]
@@ -226,7 +233,7 @@ export async function login(req: Request, res: Response): Promise<void> {
     loginAttempts.delete(attemptKey);
     // Successful sign-ins do not count against the shared address.
     addressAttempts.get(address)?.pop();
-    res.cookie(SESSION_COOKIE, signSession(person.id), {
+    res.cookie(SESSION_COOKIE, signSession(person.id, startedAt), {
       httpOnly: true,
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
@@ -385,8 +392,8 @@ export async function redeemSetupToken(req: Request, res: Response): Promise<voi
       }
 
       const updated = await client.query(
-        'update person set password_hash = $1 where id = $2 and active = true returning id',
-        [passwordHash, consumed.rows[0].person_id]
+        'update person set password_hash = $1, password_changed_at = $3 where id = $2 and active = true returning id',
+        [passwordHash, consumed.rows[0].person_id, new Date()]
       );
       if (updated.rowCount !== 1) {
         const error = new Error(SETUP_FAILURE);
