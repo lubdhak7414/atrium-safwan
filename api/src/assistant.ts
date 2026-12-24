@@ -443,8 +443,12 @@ function cannedReply(name: ToolName, data: Record<string, unknown>, caller: Call
       return caller
         ? 'Your booking is confirmed and the seat fee was deducted from your credits.'
         : 'Your request is in. If this is a new email address for Atrium, a confirmation with a secure one-time link to set your password is on its way.';
-    case 'cancel_booking':
-      return 'Your booking is cancelled and your refund has been credited back.';
+    case 'cancel_booking': {
+      const refunded = Number((data.result as { credits_refunded?: number } | undefined)?.credits_refunded ?? 0);
+      return refunded > 0
+        ? `Your booking is cancelled and ${refunded} credits have been refunded to you.`
+        : 'Your booking is cancelled. No credits were refunded for it.';
+    }
     case 'change_booking':
       return "You've been moved to the new session and your credits were adjusted.";
     case 'cancel_session':

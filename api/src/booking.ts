@@ -668,8 +668,20 @@ Any credits you paid for this session have been refunded to your account. If you
       'Session cancelled',
       `Session ${sessionId} (${session.discipline}) has been cancelled.
 
-It was scheduled for ${formatCentreDateTime(session.starts_at)}. Refunds have been issued to all enrolled participants and the coach's room fee.`
+It was scheduled for ${formatCentreDateTime(session.starts_at)}. All enrolled participants were refunded in full. Coach room fee refunded: ${roomRefund} credits.`
     );
+    if (caller.id !== session.coach_id) {
+      await enqueuePeople(
+        client,
+        [Number(session.coach_id)],
+        `session-change:${sessionId}:${changeVersion}:coach.session.cancelled`,
+        'coach.session.cancelled',
+        'Your session was cancelled',
+        `An administrator has cancelled your ${session.discipline} session.
+
+The session was scheduled for ${formatCentreDateTime(session.starts_at)}. Room fee refunded to you: ${roomRefund} credits.`
+      );
+    }
     if (caller.kind === 'coach') {
       await enqueueAdmins(
         client,
@@ -729,27 +741,36 @@ export async function rescheduleSession(sessionId: number, input: RescheduleInpu
         returning *`,
       [input.roomId, window.startsAt, window.endsAt, sessionId]
     );
-    const coachAttendees = await client.query(
-      `select e.person_id
+    const attendees = await client.query(
+      `select e.person_id, p.kind
          from enrolment e
          join person p on p.id = e.person_id
-        where e.session_id = $1 and e.status = 'active' and p.kind = 'coach' and e.person_id <> $2`,
+        where e.session_id = $1 and e.status = 'active' and e.person_id <> $2`,
       [sessionId, session.coach_id]
     );
-    await enqueuePeople(
-      client,
-      coachAttendees.rows.map((row) => Number(row.person_id)),
-      `session-change:${sessionId}:${updated.rows[0].change_version}:coach.attendee.session_changed`,
-      'coach.attendee.session_changed',
-      'Session rescheduled',
-      `A session you are attending has been rescheduled.
-
-Session: ${session.discipline}
+    const details = `Session: ${session.discipline}
 New time: ${formatCentreDateTime(updated.rows[0].starts_at)}
 Room: ${room.name}
 
-Please review your schedule in the Atrium website.`
+Please review your schedule in the Atrium website.`;
+    const notify = (ids: number[], eventType: string, intro: string) => enqueuePeople(
+      client,
+      ids,
+      `session-change:${sessionId}:${updated.rows[0].change_version}:${eventType}`,
+      eventType,
+      'Session rescheduled',
+      `${intro}
+
+${details}`
     );
+    const attendeeIds = (coaches: boolean) => attendees.rows
+      .filter((row) => (row.kind === 'coach') === coaches)
+      .map((row) => Number(row.person_id));
+    await notify(attendeeIds(true), 'coach.attendee.session_changed', 'A session you are attending has been rescheduled.');
+    await notify(attendeeIds(false), 'session.rescheduled', 'A session you are booked into has been rescheduled.');
+    if (caller.id !== session.coach_id) {
+      await notify([Number(session.coach_id)], 'coach.session.rescheduled', 'An administrator has rescheduled a session you teach.');
+    }
     return updated.rows[0];
   });
 }

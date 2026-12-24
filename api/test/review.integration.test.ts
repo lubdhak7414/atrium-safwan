@@ -213,4 +213,31 @@ describe('reviewed defects', () => {
     await scheduler.stop();
     assert.equal(wakes, 1);
   });
+
+  test('A3: the teaching coach and participants hear about administrator changes', async () => {
+    const admin = await login(baseUrl, data.admin);
+    const date = new Date(Date.now() + 20 * DAY);
+    if (date.getUTCDay() === 0) date.setUTCDate(date.getUTCDate() + 1);
+    const room = (await query<{ id: number }>('select min(id) as id from room'))[0].id;
+    const moved = await post(`/api/sessions/${data.own}/reschedule`, { room_id: room, local_date: date.toISOString().slice(0, 10), local_start_time: '10:00', local_end_time: '11:00' }, admin);
+    assert.equal(moved.status, 200);
+    const mail = () => query<{ recipient: string; event_type: string }>('select recipient, event_type from email_outbox');
+    let rows = await mail();
+    assert.ok(rows.some((row) => row.recipient === data.coach.email), 'coach reschedule mail');
+    assert.ok(rows.some((row) => row.recipient === data.participant.email), 'participant reschedule mail');
+    await query('delete from email_outbox');
+    assert.equal((await post(`/api/sessions/${data.own}/cancel`, {}, admin)).status, 200);
+    rows = await mail();
+    assert.ok(rows.some((row) => row.recipient === data.coach.email), 'coach cancel mail');
+  });
+
+  test('A10: a zero refund is not described as credited', async () => {
+    await query("update session set starts_at = now() + interval '1 hour', ends_at = now() + interval '2 hours' where id = $1", [data.own]);
+    const body = await (await ask(`cancel booking ${data.booking}`, await login(baseUrl, data.participant))).json();
+    assert.equal(body.data.result.credits_refunded, 0);
+    assert.match(body.reply, /no credits/i);
+    assert.equal((await post(`/api/sessions/${data.own}/cancel`, {}, await login(baseUrl, data.admin))).status, 200);
+    const mail = await query<{ body: string }>("select body from email_outbox where recipient = $1 and event_type = 'session.cancelled'", [data.admin.email]);
+    assert.match(mail[0].body, /room fee refunded: 0 credits/i);
+  });
 });
