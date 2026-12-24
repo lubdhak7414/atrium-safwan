@@ -19,6 +19,10 @@ const MIN_PASSWORD_LENGTH = 8;
 const LOGIN_WINDOW_MS = 1000 * 60 * 15;
 const LOGIN_ATTEMPT_LIMIT = 10;
 const loginAttempts = new Map<string, number[]>();
+// Catches one address guessing across many accounts. Higher than the per-account
+// limit because a whole centre can share an address.
+const ADDRESS_ATTEMPT_LIMIT = 100;
+const addressAttempts = new Map<string, number[]>();
 
 const loginSchema = z.object({
   email: z.string().trim().min(1),
@@ -176,8 +180,10 @@ export async function login(req: Request, res: Response): Promise<void> {
 
   // Counted before verification so parallel guesses cannot slip past the limit;
   // a successful sign-in clears the counter.
-  const attemptKey = `${req.ip || 'unknown'}|${email}`;
-  if (slidingWindowLimit(attemptKey, loginAttempts, LOGIN_WINDOW_MS, LOGIN_ATTEMPT_LIMIT)) {
+  const address = req.ip || 'unknown';
+  const attemptKey = `${address}|${email}`;
+  if (slidingWindowLimit(attemptKey, loginAttempts, LOGIN_WINDOW_MS, LOGIN_ATTEMPT_LIMIT)
+    || slidingWindowLimit(address, addressAttempts, LOGIN_WINDOW_MS, ADDRESS_ATTEMPT_LIMIT)) {
     res.status(429).json({ error: 'too many sign-in attempts; try again later' });
     return;
   }
@@ -218,6 +224,8 @@ export async function login(req: Request, res: Response): Promise<void> {
     }
 
     loginAttempts.delete(attemptKey);
+    // Successful sign-ins do not count against the shared address.
+    addressAttempts.get(address)?.pop();
     res.cookie(SESSION_COOKIE, signSession(person.id), {
       httpOnly: true,
       sameSite: 'lax',

@@ -257,4 +257,22 @@ describe('reviewed defects', () => {
     await post('/api/signup', { email: data.participant.email, full_name: 'Probe' });
     assert.equal(await tokens(), 2);
   });
+
+  test('A8: guesses across many accounts from one address are limited', async () => {
+    // A forwarded address of its own, so the spent limit does not affect other tests.
+    process.env.TRUST_PROXY = '1';
+    const proxied = await startTestServer();
+    delete process.env.TRUST_PROXY;
+    const statuses: number[] = [];
+    for (let i = 0; i < 101; i += 1) {
+      statuses.push((await request(proxied.baseUrl, '/api/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.9' },
+        body: JSON.stringify({ email: `spray${i}@review.local`, password: 'wrong-password' })
+      })).status);
+    }
+    await proxied.close();
+    assert.equal(statuses[0], 401);
+    assert.equal(statuses[100], 429);
+  });
 });
