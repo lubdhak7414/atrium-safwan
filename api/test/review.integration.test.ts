@@ -50,7 +50,7 @@ describe('reviewed defects', () => {
     const starts = new Date(Date.now() + daysAhead * DAY);
     const rows = await query<{ id: number }>(
       `insert into session (room_id, coach_id, discipline, session_type, status, starts_at, ends_at, room_fee_credits, seat_fee_credits, created_at)
-       values ((select min(id) from room), $1, $2, 'standard', 'scheduled', $3, $4, 40, 20, now()) returning id`,
+       values ((select id from room where name = 'Review Room'), $1, $2, 'standard', 'scheduled', $3, $4, 40, 20, now()) returning id`,
       [coachId, discipline, starts.toISOString(), new Date(starts.getTime() + 60 * 60 * 1000).toISOString()]
     );
     return rows[0].id;
@@ -218,7 +218,7 @@ describe('reviewed defects', () => {
     const admin = await login(baseUrl, data.admin);
     const date = new Date(Date.now() + 20 * DAY);
     if (date.getUTCDay() === 0) date.setUTCDate(date.getUTCDate() + 1);
-    const room = (await query<{ id: number }>('select min(id) as id from room'))[0].id;
+    const room = (await query<{ id: number }>('select id from room where name = \'Review Room\''))[0].id;
     const moved = await post(`/api/sessions/${data.own}/reschedule`, { room_id: room, local_date: date.toISOString().slice(0, 10), local_start_time: '10:00', local_end_time: '11:00' }, admin);
     assert.equal(moved.status, 200);
     const mail = () => query<{ recipient: string; event_type: string }>('select recipient, event_type from email_outbox');
