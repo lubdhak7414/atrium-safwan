@@ -296,7 +296,7 @@ export async function issueSetupToken(req: Request, res: Response): Promise<void
   try {
     const people = await query(
       'select id from person where email = $1 and active = true',
-      [email]
+      [email.toLowerCase()]
     );
     if (people.length === 0) {
       res.status(404).json({ error: 'no active seed account found' });

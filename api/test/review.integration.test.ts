@@ -304,4 +304,17 @@ describe('reviewed defects', () => {
       assert.doesNotMatch(detail.reply, /attendee list/i);
     }
   });
+
+  test('A12 and A13: cancelled sessions cannot be promoted; dev setup accepts any email case', async () => {
+    const admin = await login(baseUrl, data.admin);
+    await query("update session set status = 'cancelled' where id = $1", [data.own]);
+    assert.equal((await post(`/api/sessions/${data.own}/promotion`, { promoted: true }, admin)).status, 409);
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'development';
+    try {
+      assert.equal((await post('/api/dev/setup-token', { email: data.participant.email.toUpperCase() })).status, 200);
+    } finally {
+      process.env.NODE_ENV = previous;
+    }
+  });
 });
