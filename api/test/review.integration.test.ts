@@ -331,4 +331,17 @@ describe('reviewed defects', () => {
     assert.equal('password_changed_at' in (await me.json()), false);
     assert.equal((await request(baseUrl, '/api/me', {}, `atrium_session=${signSession(data.participant.id, Date.now() - 60_000)}`)).status, 401);
   });
+
+  test("a deactivated coach's sessions take no new bookings", async () => {
+    await query('update person set active = false where id = $1', [data.other.id]);
+    const participant = await login(baseUrl, data.participant);
+    const before = await snapshot();
+    assert.equal((await post(`/api/sessions/${data.theirs}/enrol`, {}, participant)).status, 409);
+    assert.equal((await post(`/api/enrolments/${data.booking}/change`, { destination_session_id: data.theirs }, participant)).status, 409);
+    for (const email of [data.participant.email, `${crypto.randomUUID()}@review.local`]) {
+      const response = await post('/api/assistant', { message: 'book', tool: 'book_session', input: { session_id: data.theirs, email, full_name: 'N' } });
+      assert.equal(response.status, 409);
+    }
+    assert.deepEqual(await snapshot(), before);
+  });
 });

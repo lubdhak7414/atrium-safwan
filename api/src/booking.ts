@@ -98,6 +98,12 @@ async function databaseNow(client: PoolClient): Promise<Date> {
   return new Date(result.rows[0].now);
 }
 
+// A deactivated coach's sessions take no new bookings. Existing ones are untouched.
+async function requireActiveCoach(client: PoolClient, coachId: number): Promise<void> {
+  const coach = await client.query('select 1 from person where id = $1 and active = true', [coachId]);
+  if (coach.rowCount === 0) conflict('this session is not open for booking');
+}
+
 async function lockRooms(client: PoolClient, ids: number[]): Promise<any[]> {
   const uniqueIds = [...new Set(ids)].sort((a, b) => a - b);
   if (uniqueIds.length === 0) return [];
@@ -329,6 +335,7 @@ export async function enrolSession(sessionId: number, person: Caller): Promise<a
     if (session.status !== 'scheduled') conflict('only scheduled sessions may be booked');
     if (new Date(session.starts_at).getTime() <= now.getTime()) conflict('a session that has started cannot be booked');
     if (session.coach_id === person.id) conflict('a coach cannot enrol in their own session');
+    await requireActiveCoach(client, session.coach_id);
 
     const existing = await client.query(
       "select id from enrolment where session_id = $1 and person_id = $2 and status = 'active'",
@@ -390,6 +397,8 @@ export async function enrolAnonymous(input: AnonymousBookingInput): Promise<{ st
       const now = await databaseNow(client);
       if (session.status !== 'scheduled') conflict('only scheduled sessions may be booked');
       if (new Date(session.starts_at).getTime() <= now.getTime()) conflict('a session that has started cannot be booked');
+
+      await requireActiveCoach(client, session.coach_id);
 
       // Hash before the existence check so both paths pay the password-work cost.
       const randomPassword = crypto.randomBytes(32).toString('base64url');
@@ -557,6 +566,7 @@ export async function changeBooking(enrolmentId: number, destinationSessionId: n
     if (new Date(oldSession.starts_at).getTime() <= now.getTime()) conflict('a booking cannot be changed after the session starts');
     if (new Date(destination.starts_at).getTime() <= now.getTime()) conflict('the destination session has already started');
     if (destination.coach_id === person.id) conflict('a coach cannot enrol in their own session');
+    await requireActiveCoach(client, destination.coach_id);
 
     const destinationExisting = await client.query(
       "select id from enrolment where session_id = $1 and person_id = $2 and status = 'active'",
