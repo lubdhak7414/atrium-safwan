@@ -379,7 +379,8 @@ async function executeTool(call: ToolCall, caller: Caller | undefined, requestKe
   switch (call.name) {
     case 'search_sessions': {
       const from = caller?.kind === 'coach' ? new Date(0).toISOString() : new Date().toISOString();
-      const to = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      const mine = caller?.kind === 'coach' && input.mine === true;
+      const to = mine ? undefined : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
       let sessions = await listSessionsForCaller(caller, from, to, undefined, false);
       const discipline = typeof input.discipline === 'string' && input.discipline ? input.discipline.toLowerCase() : undefined;
       if (discipline) {
@@ -388,6 +389,7 @@ async function executeTool(call: ToolCall, caller: Caller | undefined, requestKe
         }
       }
       if (caller?.kind !== 'coach') return { sessions };
+      if (mine) sessions = sessions.filter((session) => session.is_own_session === true);
       const ownSessions = sessions.filter((session) => session.is_own_session === true);
       const details = await Promise.all(ownSessions.map(async (session) => ({
         id: session.id,
@@ -460,8 +462,12 @@ function cannedReply(name: ToolName, data: Record<string, unknown>, caller: Call
       return 'The session has been reassigned to the new coach.';
     case 'check_in':
       return 'Attendee checked in.';
-    case 'coach_session_detail':
+    case 'coach_session_detail': {
+      const session = data.session as { visibility?: string } | null;
+      if (!session) return "I couldn't find that session.";
+      if (session.visibility === 'busy') return 'Another coach teaches that session, so only its time and room are shown.';
       return 'Here is the session with its attendee list.';
+    }
     case 'admin_people':
       return "Here's the people directory.";
     case 'admin_sessions':
@@ -499,7 +505,11 @@ export async function answerAssistant(message: string, caller: Caller | undefine
     const named = disciplineInBrowse(message);
     if (named) call.input.discipline = named;
   }
-  const resolved = await resolveForCaller(call, caller, provider === 'ollama' && !requestedTool);
+  // "My sessions" means, to a coach, the ones they teach.
+  const taught: ToolCall = !requestedTool && caller?.kind === 'coach' && call.name === 'my_bookings' && /\bmy sessions\b/i.test(message)
+    ? { name: 'search_sessions', input: { mine: true } }
+    : call;
+  const resolved = await resolveForCaller(taught, caller, provider === 'ollama' && !requestedTool);
   const data = await executeTool(resolved.call, caller, requestKey);
   const dataRecord = data as Record<string, unknown>;
   const base = { tool: resolved.call.name, data, suggestions: suggestionsFor(resolved.call.name, dataRecord, caller) };

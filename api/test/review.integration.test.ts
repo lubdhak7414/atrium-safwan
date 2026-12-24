@@ -293,4 +293,15 @@ describe('reviewed defects', () => {
       assert.ok(response.status >= 400 && response.status < 500, `${response.url} ${response.status}`);
     }
   });
+
+  test('A11: coach replies cover the sessions they teach and missing sessions', async () => {
+    const coach = await login(baseUrl, data.coach);
+    const mine = await (await ask('show my sessions', coach)).json();
+    assert.equal(mine.tool, 'search_sessions');
+    assert.deepEqual(mine.data.sessions.map((row: { id: number }) => row.id), [data.own]);
+    for (const id of [999999, data.theirs]) {
+      const detail = await (await post('/api/assistant', { message: 'detail', tool: 'coach_session_detail', input: { session_id: id } }, coach)).json();
+      assert.doesNotMatch(detail.reply, /attendee list/i);
+    }
+  });
 });
