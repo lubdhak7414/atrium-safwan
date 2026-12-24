@@ -15,6 +15,52 @@ type ToolName = 'search_sessions' | 'search_clarify' | 'book_session' | 'change_
 type ToolCall = { name: ToolName; input: Record<string, unknown> };
 const toolNames = new Set<ToolName>(['search_sessions', 'search_clarify', 'book_session', 'change_booking', 'cancel_booking', 'my_bookings', 'my_credits', 'coach_session_detail', 'cancel_session', 'reschedule_session', 'reassign_session', 'check_in', 'admin_people', 'admin_sessions']);
 
+// Tools that change data, with the verbs that may ask for each.
+const CHANGE_VERBS: Partial<Record<ToolName, string>> = {
+  book_session: 'book|reserve|enrol|enroll|sign me up',
+  cancel_booking: 'cancel|remove|delete',
+  cancel_session: 'cancel|remove|delete',
+  change_booking: 'change|move|switch',
+  reschedule_session: 'reschedule|move|change|switch',
+  reassign_session: 'reassign|assign|move|change|give|transfer',
+  check_in: 'check|mark'
+};
+const OPENING = "^(?:(?:please|kindly|ok|okay|yes|hi|hello|hey|now|then|also|just)\\b[,!.]?\\s*|(?:i'?d like|i would like|i want|i need) (?:you )?to\\s+|go ahead and\\s+)*";
+const NOT_AN_INSTRUCTION = /n't\b|\b(?:not|never|no|nothing|none|nobody|dont|cant|wont|without|stop|avoid|instead|if|unless|whether|what|how|why|who|should|would|could|might|cannot)\b/;
+
+function instructionText(message: string): string {
+  return message.trim().toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/g, '')
+    .replace(/\bname\s*[:=]\s*(?:[\p{L}'-]+[ \t]*){1,3}/gu, '')
+    .trim();
+}
+
+// Data only changes on a direct instruction, never on a question or a negation.
+function isDirectInstruction(message: string, name: ToolName): boolean {
+  const text = instructionText(message);
+  if (/[?\uff1f]/.test(text)) return false;
+  const opening = text.match(new RegExp(`${OPENING}(?:${CHANGE_VERBS[name]})\\b`));
+  return opening !== null && !NOT_AN_INSTRUCTION.test(text.slice(opening[0].length));
+}
+
+// The keyword router has no language understanding, so it accepts changes only
+// in these exact shapes.
+const DETERMINER = '(?:(?:my|the|this) )?';
+const SESSION_REF = `${DETERMINER}(?:session|class) #?\\d+`;
+const BOOKING_REF = `${DETERMINER}(?:booking|enrolment) #?\\d+`;
+const CLOSING = '(?:[\\s,]+(?:please|thanks|thank you|now|today|for me|for|with email|email))*[\\s,.!:]*$';
+const PLAIN_COMMANDS: Partial<Record<ToolName, string>> = {
+  book_session: `(?:book|reserve|enrol|enroll|sign me up)(?: me)?(?: (?:in|into|on|for))?(?: a (?:place|spot|seat) (?:in|on|for))? ${SESSION_REF}`,
+  cancel_booking: `(?:cancel|remove|delete) ${BOOKING_REF}`,
+  cancel_session: `(?:cancel|remove|delete) ${SESSION_REF}`,
+  change_booking: `(?:change|move|switch) ${BOOKING_REF} to ${SESSION_REF}`
+};
+
+function isPlainCommand(message: string, name: ToolName): boolean {
+  return new RegExp(`${OPENING}${PLAIN_COMMANDS[name]}${CLOSING}`).test(instructionText(message));
+}
+
 function numberInput(input: Record<string, unknown>, key: string): number {
   const value = input[key];
   if (typeof value !== 'string' && typeof value !== 'number') throw new DomainError(400, `${key} must be a positive integer`);
@@ -80,22 +126,23 @@ function stubCall(message: string, requestedTool?: string, requestedInput: Recor
   const destination = lower.match(/to\s+(?:session|class)\s+#?(\d+)/);
   const destinationId = destination ? Number(destination[1]) : undefined;
 
-  if (/(?:cancel|remove)/.test(lower)) {
-    if (/(?:booking|enrolment)/.test(lower)) {
-      return bookingId ? { name: 'cancel_booking', input: { enrolment_id: bookingId } } : null;
+  const command = (name: ToolName, input: Record<string, unknown>): ToolCall | null =>
+    isPlainCommand(message, name) ? { name, input } : null;
+
+  if (bookingId) {
+    if (destinationId) {
+      const change = command('change_booking', { enrolment_id: bookingId, destination_session_id: destinationId });
+      if (change) return change;
     }
-    if (sessionId) return { name: 'cancel_session', input: { session_id: sessionId } };
-    return null;
+    const cancel = command('cancel_booking', { enrolment_id: bookingId });
+    if (cancel) return cancel;
   }
-  if (/(?:change|move|switch)/.test(lower)) {
-    if (bookingId && destinationId) {
-      return { name: 'change_booking', input: { enrolment_id: bookingId, destination_session_id: destinationId } };
-    }
-    return null;
-  }
-  if (/(?:book|reserve|enrol)/.test(lower) && sessionId) {
+  if (sessionId) {
+    const cancel = command('cancel_session', { session_id: sessionId });
+    if (cancel) return cancel;
     const email = lower.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i)?.[0];
-    return { name: 'book_session', input: { session_id: sessionId, email, full_name: message.match(/name\s*[:=]\s*([^,]+)/i)?.[1]?.trim() } };
+    const book = command('book_session', { session_id: sessionId, email, full_name: message.match(/name\s*[:=]\s*([^,]+)/i)?.[1]?.trim() });
+    if (book) return book;
   }
   if (/(?:credit|balance|how much do i have)/.test(lower)) return { name: 'my_credits', input: {} };
   if (/(?:my bookings|my sessions|what have i booked)/.test(lower)) return { name: 'my_bookings', input: {} };
@@ -139,7 +186,8 @@ async function chatModel(body: Record<string, unknown>): Promise<ModelPayload> {
   return response.json() as Promise<ModelPayload>;
 }
 
-async function ollamaCall(message: string): Promise<ToolCall | null> {
+// null: the model answered without a usable tool. 'failed': no answer at all.
+async function ollamaCall(message: string): Promise<ToolCall | null | 'failed'> {
   try {
     const payload = await chatModel({
       messages: [
@@ -172,8 +220,17 @@ async function ollamaCall(message: string): Promise<ToolCall | null> {
     return null;
   } catch (error) {
     logModelFailure(error, 'tool-selection');
-    return null;
+    return 'failed';
   }
+}
+
+async function selectWithModel(message: string): Promise<ToolCall | null> {
+  const picked = await ollamaCall(message);
+  if (picked === 'failed') return stubCall(message);
+  if (picked) return picked;
+  // The model chose to do nothing: keywords may still look things up, not change them.
+  const fallback = stubCall(message);
+  return fallback && CHANGE_VERBS[fallback.name] ? null : fallback;
 }
 
 async function ollamaReply(message: string, caller: Caller | undefined, data: Record<string, unknown>): Promise<string | null> {
@@ -417,13 +474,18 @@ export async function answerAssistant(message: string, caller: Caller | undefine
   const call = requestedTool
     ? stubCall(message, requestedTool, requestedInput)
     : provider === 'ollama' && !modelRecentlyFailed()
-      ? (await ollamaCall(message)) ?? stubCall(message)
+      ? await selectWithModel(message)
       : stubCall(message);
-  if (!call) {
+  const unconfirmed = !requestedTool && call !== null && CHANGE_VERBS[call.name] !== undefined && !isDirectInstruction(message, call.name);
+  if (!call || unconfirmed) {
     const suggestions = caller
       ? ['show all upcoming sessions', 'show fitness sessions', 'how many credits do I have?']
       : ['show all upcoming sessions', 'show fitness sessions'];
-    return { reply: `${callerLabel(caller)} I can search upcoming sessions, report your credits or bookings, and help with a booking. Tell me what you need.`, suggestions };
+    const askedForChange = unconfirmed || new RegExp(`\\b(?:${Object.values(CHANGE_VERBS).join('|')})\\b`, 'i').test(message);
+    const hint = askedForChange
+      ? ' I have not changed anything. To make a change, give a direct instruction such as "book session 12" or "cancel booking 7".'
+      : ' Tell me what you need.';
+    return { reply: `${callerLabel(caller)} I can search upcoming sessions, report your credits or bookings, and help with a booking.${hint}`, suggestions };
   }
   if (call.name === 'search_clarify' || (call.name === 'search_sessions' && !requestedTool && isGenericBrowse(message))) {
     return { reply: `${callerLabel(caller)} Do you want me to show all upcoming sessions, or a particular discipline (${DISCIPLINES.join(', ')})? Tell me "show all upcoming sessions" to see every session you are entitled to, or tap a suggestion below.`, suggestions: suggestionsFor('search_clarify', {}, caller) };
