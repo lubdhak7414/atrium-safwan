@@ -177,4 +177,40 @@ describe('reviewed defects', () => {
       assert.equal(body.tool, tool, message);
     }
   });
+
+  test('A2: a failed digest is retried, then skipped over so later days still go out', async () => {
+    let broken = true;
+    const calls: string[] = [];
+    const scheduler = new Scheduler(async (_client, _job, date) => {
+      calls.push(date);
+      if (broken && date === '2030-01-02') throw new Error('injected');
+    });
+    await scheduler.reconcileJob('coach_digest', '2030-01-01', new Date('2030-01-01T05:00:00Z'));
+    for (let day = 1; day <= 5; day += 1) {
+      await scheduler.reconcileJob('coach_digest', `2030-01-0${day}`, new Date(`2030-01-0${day}T06:00:00Z`));
+    }
+    await scheduler.reconcileJob('coach_digest', '2030-01-06', new Date('2030-01-06T05:00:00Z'));
+    const rows = await query<{ day: string; status: string }>("select local_day::text as day, status from job_run order by local_day");
+    assert.equal(rows[0].status, 'failed');
+    assert.deepEqual(rows.slice(1).map((row) => row.status), ['completed', 'completed', 'completed', 'completed', 'completed']);
+
+    // A requeued day behind the watermark still runs.
+    broken = false;
+    assert.equal(await requeueSchedulerRun('coach_digest', '2030-01-02'), true);
+    calls.length = 0;
+    await scheduler.reconcileJob('coach_digest', '2030-01-06', new Date('2031-01-01T00:00:00Z'));
+    assert.equal(calls[0], '2030-01-02');
+    assert.equal((await query("select 1 from job_run where local_day = '2030-01-02' and status = 'completed'")).length, 1);
+  });
+
+  test('A2: the running scheduler wakes between midnights', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    let wakes = 0;
+    const scheduler = new Scheduler();
+    scheduler.reconcileAll = async () => { wakes += 1; };
+    scheduler.start();
+    t.mock.timers.tick(60_000);
+    await scheduler.stop();
+    assert.equal(wakes, 1);
+  });
 });

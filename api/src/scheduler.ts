@@ -22,6 +22,7 @@ type JobRun = {
 const MAX_CATCH_UP_DAYS = 30;
 const MAX_JOB_ATTEMPTS = 5;
 const LEASE_MINUTES = 5;
+const RETRY_POLL_MS = 60_000;
 
 export function schedulerEnabled(value = process.env.SCHEDULER_ENABLED): boolean {
   if (value === undefined) return true;
@@ -154,6 +155,7 @@ type MaterializeDigest = (client: PoolClient, jobName: JobName, reportDate: stri
 
 export class Scheduler {
   private task: ScheduledTask | undefined;
+  private retryTimer: NodeJS.Timeout | undefined;
   private stopping = false;
   private inFlight: Promise<void> | undefined;
 
@@ -189,6 +191,20 @@ export class Scheduler {
         [jobName]
       );
       const current = state.rows[0];
+      const advance = (reportDate: string) => client.query(
+        'update scheduler_state set last_processed_report_date = $2::date, last_observed_at = $3, updated_at = $3 where job_name = $1',
+        [jobName, reportDate, now]
+      );
+
+      // Requeued days behind the watermark.
+      const requeued = await client.query<{ local_day: string }>(
+        `select local_day::text from job_run
+          where job_name = $1 and status = 'pending' and local_day <= $2::date and available_at <= $3
+          order by local_day`,
+        [jobName, current.last_processed_report_date, now]
+      );
+      for (const row of requeued.rows) await this.attemptRun(client, jobName, row.local_day, now);
+
       const next = addLocalDays(current.last_processed_report_date, 1);
       const first = next > current.activation_day ? next : current.activation_day;
       if (first > dueDate) {
@@ -207,8 +223,12 @@ export class Scheduler {
           [jobName, skipped]
         );
         const row = await client.query<JobRun>('select id, status, attempts, available_at, lease_until from job_run where job_name = $1 and local_day = $2 for update', [jobName, skipped]);
-        if (row.rows[0].status !== 'skipped') return;
-        await client.query('update scheduler_state set last_processed_report_date = $2::date, last_observed_at = $3, updated_at = $3 where job_name = $1', [jobName, skipped, now]);
+        const { id, status } = row.rows[0];
+        if (status === 'processing') return;
+        if (status === 'pending') {
+          await client.query("update job_run set status = 'skipped', reason = 'catch-up-window-exceeded', completed_at = now() where id = $1", [id]);
+        }
+        await advance(skipped);
         skipped = addLocalDays(skipped, 1);
       }
 
@@ -220,71 +240,74 @@ export class Scheduler {
            on conflict (job_name, local_day) do nothing`,
           [jobName, reportDate, now]
         );
-        const runResult = await client.query<JobRun>(
-          'select id, status, attempts, available_at, lease_until from job_run where job_name = $1 and local_day = $2 for update skip locked',
-          [jobName, reportDate]
-        );
-        const run = runResult.rows[0];
-        if (!run) return;
-        if (run.status === 'completed' || run.status === 'skipped') {
-          await client.query('update scheduler_state set last_processed_report_date = $2::date, last_observed_at = $3, updated_at = $3 where job_name = $1', [jobName, reportDate, now]);
-          reportDate = addLocalDays(reportDate, 1);
-          continue;
-        }
-        if (run.status === 'processing' && run.lease_until && new Date(run.lease_until).getTime() > now.getTime()) return;
-        if (run.status === 'processing' && run.attempts >= MAX_JOB_ATTEMPTS) {
-          await client.query(
-            `update job_run set status = 'failed', lease_until = null, lease_token = null,
-                    last_error = coalesce(last_error, 'lease expired after maximum attempts')
-               where id = $1`,
-            [run.id]
-          );
-          return;
-        }
-        if (new Date(run.available_at).getTime() > now.getTime()) return;
-        if (run.attempts >= MAX_JOB_ATTEMPTS) return;
-
-        const leaseToken = crypto.randomUUID();
-        await client.query(
-          `update job_run set status = 'processing', attempts = attempts + 1,
-                 lease_until = $2::timestamptz + $4::interval, lease_token = $3, last_error = null
-           where id = $1`,
-          [run.id, now, leaseToken, `${LEASE_MINUTES} minutes`]
-        );
-
-        await client.query('savepoint phase5_materialize');
-        try {
-          await this.materializer(client, jobName, reportDate);
-          await client.query(
-            `update job_run set status = 'completed', completed_at = $2, lease_until = null, lease_token = null
-             where id = $1 and status = 'processing' and lease_token = $3`,
-            [run.id, now, leaseToken]
-          );
-          await client.query('release savepoint phase5_materialize');
-        } catch (error) {
-          const timeoutCode = (error as { code?: string }).code;
-          if (timeoutCode === '57014' || /statement timeout/i.test(errorText(error))) {
-            throw error;
-          }
-          await client.query('rollback to savepoint phase5_materialize');
-          const terminal = run.attempts + 1 >= MAX_JOB_ATTEMPTS;
-          const availableAt = terminal ? now : new Date(now.getTime() + retryDelay(run.attempts + 1));
-          await client.query(
-            `update job_run set status = 'failed', available_at = $2,
-                   lease_until = null, lease_token = null, last_error = $3
-             where id = $1 and status = 'processing' and lease_token = $4`,
-            [run.id, availableAt, errorText(error), leaseToken]
-          );
-          if (terminal) {
-            console.error(`scheduler job ${jobName} report ${reportDate} reached the retry limit; manual requeue required`);
-          }
-          await client.query('release savepoint phase5_materialize');
-          return;
-        }
-        await client.query('update scheduler_state set last_processed_report_date = $2::date, last_observed_at = $3, updated_at = $3 where job_name = $1', [jobName, reportDate, now]);
+        if (!(await this.attemptRun(client, jobName, reportDate, now))) return;
+        await advance(reportDate);
         reportDate = addLocalDays(reportDate, 1);
       }
     });
+  }
+
+  // True once the day is finished with: completed, skipped, or out of attempts.
+  private async attemptRun(client: PoolClient, jobName: JobName, reportDate: string, now: Date): Promise<boolean> {
+    const runResult = await client.query<JobRun>(
+      'select id, status, attempts, available_at, lease_until from job_run where job_name = $1 and local_day = $2 for update skip locked',
+      [jobName, reportDate]
+    );
+    const run = runResult.rows[0];
+    if (!run) return false;
+    if (run.status === 'completed' || run.status === 'skipped') return true;
+    if (run.status === 'processing' && run.lease_until && new Date(run.lease_until).getTime() > now.getTime()) return false;
+    if (run.status === 'processing' && run.attempts >= MAX_JOB_ATTEMPTS) {
+      await client.query(
+        `update job_run set status = 'failed', lease_until = null, lease_token = null,
+                last_error = coalesce(last_error, 'lease expired after maximum attempts')
+           where id = $1`,
+        [run.id]
+      );
+      return true;
+    }
+    if (run.attempts >= MAX_JOB_ATTEMPTS) return true;
+    if (new Date(run.available_at).getTime() > now.getTime()) return false;
+
+    const leaseToken = crypto.randomUUID();
+    await client.query(
+      `update job_run set status = 'processing', attempts = attempts + 1,
+             lease_until = $2::timestamptz + $4::interval, lease_token = $3, last_error = null
+       where id = $1`,
+      [run.id, now, leaseToken, `${LEASE_MINUTES} minutes`]
+    );
+
+    await client.query('savepoint phase5_materialize');
+    try {
+      await this.materializer(client, jobName, reportDate);
+      await client.query(
+        `update job_run set status = 'completed', completed_at = $2, lease_until = null, lease_token = null
+         where id = $1 and status = 'processing' and lease_token = $3`,
+        [run.id, now, leaseToken]
+      );
+      await client.query('release savepoint phase5_materialize');
+    } catch (error) {
+      const timeoutCode = (error as { code?: string }).code;
+      if (timeoutCode === '57014' || /statement timeout/i.test(errorText(error))) {
+        throw error;
+      }
+      await client.query('rollback to savepoint phase5_materialize');
+      const terminal = run.attempts + 1 >= MAX_JOB_ATTEMPTS;
+      const availableAt = terminal ? now : new Date(now.getTime() + retryDelay(run.attempts + 1));
+      await client.query(
+        `update job_run set status = 'failed', available_at = $2,
+               lease_until = null, lease_token = null, last_error = $3
+         where id = $1 and status = 'processing' and lease_token = $4`,
+        [run.id, availableAt, errorText(error), leaseToken]
+      );
+      if (terminal) {
+        console.error(`scheduler job ${jobName} report ${reportDate} reached the retry limit and was passed over; requeue it to send it`);
+      }
+      await client.query('release savepoint phase5_materialize');
+      // The watermark moves past an exhausted day on the next wake.
+      return false;
+    }
+    return true;
   }
 
   start(): void {
@@ -293,12 +316,16 @@ export class Scheduler {
     this.task = cron.schedule('0 0 * * *', () => {
       this.wake();
     }, { timezone: CENTRE_TIMEZONE });
+    // Retry times fall between midnights.
+    this.retryTimer = setInterval(() => this.wake(), RETRY_POLL_MS);
   }
 
   async stop(): Promise<void> {
     this.stopping = true;
     this.task?.stop();
     this.task = undefined;
+    if (this.retryTimer) clearInterval(this.retryTimer);
+    this.retryTimer = undefined;
     if (this.inFlight) await this.inFlight;
   }
 }
