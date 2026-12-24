@@ -239,4 +239,22 @@ describe('reviewed defects', () => {
     const participant = await (await request(baseUrl, `/api/sessions/${data.own}`, {}, await login(baseUrl, data.participant))).json();
     assert.equal(participant.places_remaining, 3);
   });
+
+  test('A7: signing up again replaces an expired, never-used setup link only', async () => {
+    const email = `${crypto.randomUUID()}@review.local`;
+    const signup = () => post('/api/signup', { email, full_name: 'Late Person' });
+    const tokens = async () => Number((await query<{ count: string }>('select count(*) from password_setup_token'))[0].count);
+    assert.equal((await signup()).status, 200);
+    assert.equal((await signup()).status, 200);
+    assert.equal(await tokens(), 1);
+    await query("update password_setup_token set expires_at = now() - interval '1 minute'");
+    assert.deepEqual(await (await signup()).json(), { status: 'received' });
+    assert.equal(await tokens(), 2);
+    assert.equal((await query('select 1 from email_outbox where recipient = $1', [email])).length, 2);
+    await query("update password_setup_token set expires_at = now() - interval '1 minute', consumed_at = now()");
+    await signup();
+    // Accounts that never had a setup link already hold a password.
+    await post('/api/signup', { email: data.participant.email, full_name: 'Probe' });
+    assert.equal(await tokens(), 2);
+  });
 });
