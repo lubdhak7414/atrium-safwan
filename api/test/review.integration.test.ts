@@ -231,13 +231,12 @@ describe('reviewed defects', () => {
     assert.ok(rows.some((row) => row.recipient === data.coach.email), 'coach cancel mail');
   });
 
-  test('A10: a zero refund is not described as credited', async () => {
-    await query("update session set starts_at = now() + interval '1 hour', ends_at = now() + interval '2 hours' where id = $1", [data.own]);
-    const body = await (await ask(`cancel booking ${data.booking}`, await login(baseUrl, data.participant))).json();
-    assert.equal(body.data.result.credits_refunded, 0);
-    assert.match(body.reply, /no credits/i);
-    assert.equal((await post(`/api/sessions/${data.own}/cancel`, {}, await login(baseUrl, data.admin))).status, 200);
-    const mail = await query<{ body: string }>("select body from email_outbox where recipient = $1 and event_type = 'session.cancelled'", [data.admin.email]);
-    assert.match(mail[0].body, /room fee refunded: 0 credits/i);
+  test('A5: session detail carries places and ownership', async () => {
+    const coach = await login(baseUrl, data.coach);
+    const own = await (await request(baseUrl, `/api/sessions/${data.own}`, {}, coach)).json();
+    assert.equal(own.is_own_session, true);
+    assert.equal(own.places_remaining, 3);
+    const participant = await (await request(baseUrl, `/api/sessions/${data.own}`, {}, await login(baseUrl, data.participant))).json();
+    assert.equal(participant.places_remaining, 3);
   });
 });

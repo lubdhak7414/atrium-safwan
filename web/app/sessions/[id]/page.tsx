@@ -25,6 +25,8 @@ function normalize(raw: Record<string, unknown>): Session {
     seat_fee_credits: typeof raw.seat_fee_credits === 'number' ? raw.seat_fee_credits : undefined,
     visibility: raw.visibility === 'busy' ? 'busy' : undefined,
     coach_name: typeof raw.coach_name === 'string' ? raw.coach_name : undefined,
+    places_remaining: typeof raw.places_remaining === 'number' ? raw.places_remaining : undefined,
+    is_own_session: typeof raw.is_own_session === 'boolean' ? raw.is_own_session : undefined,
     my_enrolment: raw.my_enrolment
       ? raw.my_enrolment as Session['my_enrolment']
       : enrolment
@@ -60,8 +62,7 @@ export default function SessionDetailPage() {
     setState('loading');
     setError('');
     const from = nowInCentre();
-    const to = from.plus({ days: 30 });
-    const feedPath = `/api/sessions?from=${encodeURIComponent(toApiIso(from))}&to=${encodeURIComponent(toApiIso(to))}${role && role !== 'admin' ? '&catalogue=true' : ''}`;
+    const feedPath = `/api/sessions?from=${encodeURIComponent(toApiIso(from))}${role && role !== 'admin' ? '&catalogue=true' : ''}`;
     Promise.all([
       fetchJson<Record<string, unknown>>(`/api/sessions/${sessionId}`, { signal: controller.signal }),
       fetchJson<Session[]>(feedPath, { signal: controller.signal })
@@ -69,8 +70,11 @@ export default function SessionDetailPage() {
       .then(([raw, rows]) => {
         if (!active) return;
         setFeed(rows);
-        const merged = rows.find((row) => row.id === sessionId) ?? {};
-        setSession({ ...normalize(raw), ...merged });
+        const detail = normalize(raw);
+        const listed = rows.find((row) => row.id === sessionId);
+        // A coach's own booking on another coach's session arrives with the feed, not the busy detail.
+        const booked = detail.visibility === 'busy' && Boolean(listed?.my_enrolment);
+        setSession({ ...detail, ...listed, ...(booked ? { visibility: undefined } : {}) });
         setState('ready');
       })
       .catch((cause: Error) => {
